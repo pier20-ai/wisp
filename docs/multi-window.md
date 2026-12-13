@@ -386,7 +386,7 @@ stats      10: + u8 n, n × (u16 stream, u16 fps, u16 videoP50)                 
 - Every create and remove runs on one serial `lifecycleQueue` (`autoreleaseFrequency: .workItem`), never on the main thread; the host only awaits it. All of the host's display changes also run in its `serially` chain, so there is never more than one in flight, and none starts while another is under way.
 - `DisplayGate` marks a change in flight, plus 0.3 s to settle. Meanwhile the main thread makes no WindowServer or Accessibility calls: the 0.2 s follow timers skip their turn, the 2 s session check (`CGSessionCopyCurrentDictionary`) is skipped, and input, viewer resizes, the close button, chrome re-reads and the injector's delayed focus check are held and then run in order.
 - **Watchdog.** A display that isn't online with its 2x mode active within 5 s is removed again. If the create call itself doesn't return within 6 s, the host stops waiting, and the display is removed whenever the call does return. Either way the host logs why, stops making virtual displays for the session, and shares windows where they are. Nothing is ever force-killed.
-- Quitting (`stop()`) removes each display and waits at most 1 s for each, on a semaphore, not in a WindowServer call.
+- Originally, quitting (`stop()`) waited up to 1 s per display on a semaphore. The shutdown changes below replace this path.
 
 **Testing.** `wisp vdisplay-test 1512x982 5 --count 3` makes N displays one at a time through the same code, prints the arrangement, checks each is 2x, not main (unless nothing else is left), not mirrored and overlaps no other display, then removes them one by one and checks nothing is left behind. On an M1 Pro MacBook Pro (built-in display 1728×1117 pt), `--count 2` (run once) placed them at 1728,0 and 3240,0, each 1512×982 pt at 3024×1964 px, made in 0.8 s and 1.0 s, and removed both. Each removal waited the full 3 s for the display to drop out of the online list, though it was gone as soon as that work item ended. The likely cause is that the released display sat in the queue's autorelease pool; release and creation now run in pools of their own (not yet run again). The loopback tests (`wisp send --synthetic 1600x1000` + `wisp view 127.0.0.1 --snapshot out.png --open 2,3 [--close 2@2]`) pass unchanged; they make no virtual displays.
 
@@ -596,7 +596,7 @@ The app is `LSUIElement` and switches to a regular app (Dock icon, main menu) on
 
 SwiftUI in AppKit windows: `NSHostingController` with `sceneBridgingOptions` so the SwiftUI toolbar becomes the window's unified toolbar, a `NavigationSplitView` with the system sidebar (glass on macOS 26+), and grouped `Form`s for the System Settings look. Liquid Glass is used where Apple uses it, on controls floating over content: the Disconnect capsule (`.buttonStyle(.glass)`) and the fps badge over each thumbnail (`.glassEffect`), with materials and bordered buttons before macOS 26. Thumbnails are the pipeline's last captured frame scaled with Core Image on the stream's queue, every 2 s while the window is visible. Live numbers come from the viewer's 5 s stats report (RTT, click→screen) and the server's byte and per-stream frame totals (`Counter.total`). Permission rows read state without prompting (`CGPreflightScreenCaptureAccess`, `AXIsProcessTrusted`) and their Open Settings buttons first register the app (macOS only lists apps that asked) then open `x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture` / `?Privacy_Accessibility`. On macOS 27 Accessibility moved under Device Control and Data Access, but the Privacy & Security extension still answers to `Privacy_Accessibility` (its binary lists the anchor). The screen-lock warning comes from `sysadminctl -screenLock status` (no root needed).
 
-Closing the host window leaves sharing on; Stop Sharing calls `Host.shutdown()`: the server stops listening and drops the viewer, and every stream closes the normal way (window back, its virtual display removed on the lifecycle queue), so a new `Host` can start on the same ports (verified: stop, then listening again 2 s later). Quitting still uses the synchronous `stop()`.
+Closing the host window leaves sharing on; Stop Sharing calls `Host.shutdown()`: the server stops listening and drops the viewer, and every stream closes the normal way (window back, its virtual display removed on the lifecycle queue), so a new `Host` can start on the same ports (verified: stop, then listening again 2 s later). Quit now waits for this same shutdown task.
 
 ### 11.6 Testing
 
@@ -901,6 +901,13 @@ read) except when this Mac's own main thread stalled under load.
 scrolls, momentum and click counts reach a real app as recorded here (posted events go through the
 window server, which the synthetic host skips), that moving the host's pointer for a scroll is
 harmless, and the soak over the real link.
+
+### Review fixes after 1.0.4
+
+- App quit and CLI termination now wait for serialized shutdown. This lets an active display change finish before the host restores windows. Stop Sharing also ends clipboard polling directly. The server holds a weak reference to the clipboard receiver to prevent a retain cycle.
+- An idle primary capture stays available until another stream needs its slot. The host then releases that capture but keeps the selected window ID. With a one-stream limit, closing window 1 opened held window 4. Reconnecting opened window 1 again.
+- If macOS cannot launch a phantom, the viewer closes its waiting streams as it does for a bundle build failure. A snapshot now reports failure if Image I/O cannot create or finalize the PNG.
+- If neither hardware codec starts, each pipeline retries once per second with the latest frame, even for a static window. It counts submissions only when it has an encoder. In a three-second, three-stream loopback test, encoder creation errors fell from 539 to 9. Both codecs still returned `-12902` on the test Mac. Successful recovery, phantom launch failure and shutdown during real display changes still need runtime checks.
 
 ## 17. Open questions
 

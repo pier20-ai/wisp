@@ -205,7 +205,7 @@ final class Host {
             let cb = ClipboardSync(side: .host) { d, done in server.sendControl(d, done: done) }
             clipboard = cb
             server.hostFeatures |= Wire.Feature.clipboard
-            server.onClipboard = { t, p in main.async { cb.receive(t, p) } }
+            server.onClipboard = { [weak cb] t, p in main.async { cb?.receive(t, p) } }
         } else {
             clipboard = nil
         }
@@ -466,7 +466,7 @@ final class Host {
     private func openNewWindow(_ w: NewWindow, held: Bool = false) async {
         guard server.viewerFollowsNewWindows, held || followed[w.appKey] != nil else { return }
         guard !streams.values.contains(where: { $0.windowID == w.id && !$0.closed }) else { return }
-        guard streams.count < opts.maxStreams else {
+        guard hasStreamSlot else {
             Log.info(.host, "follow: \(w.appName)'s new window \(w.id) not streamed: \(streams.count) windows are already (the limit); it opens when one closes")
             if !heldNew.contains(where: { $0.id == w.id }) { heldNew.append(w) }
             server.sendControl(message(.newWindowHeld) {
@@ -487,7 +487,7 @@ final class Host {
     /// A stream closed: new windows held back by the limit open now, oldest first, while there's room.
     @MainActor
     private func openHeldWindows() async {
-        while streams.count < opts.maxStreams, !heldNew.isEmpty {
+        while hasStreamSlot, !heldNew.isEmpty {
             await openNewWindow(heldNew.removeFirst(), held: true)
         }
     }
@@ -648,6 +648,15 @@ final class Host {
         return s
     }
 
+    private var hasStreamSlot: Bool { streams.count < opts.maxStreams || primary?.subscribed == false }
+
+    @MainActor
+    private func releaseIdlePrimaryIfFull() async {
+        if streams.count >= opts.maxStreams, let primary, !primary.subscribed {
+            await close(primary, reason: .asked, notify: false)
+        }
+    }
+
     /// The viewer asked for a window (0 = the primary one): reuse its stream if it has one, or start one.
     @MainActor
     private func open(windowID requested: UInt32) async {
@@ -657,7 +666,7 @@ final class Host {
             return
         }
         if let s = streams.values.first(where: { $0.windowID == wid && !$0.closed }) { announce(s); return }
-        guard streams.count < opts.maxStreams else {
+        guard hasStreamSlot else {
             log("viewer asked for window \(wid), but \(streams.count) windows are streamed already (the limit)")
             server.sendControl(message(.streamClosed, stream: 0) { $0.u8(StreamCloseReason.limit.rawValue); $0.u32(requested) })
             return
@@ -676,6 +685,7 @@ final class Host {
     private func startStream(windowID wid: UInt32) async throws -> HostStream {
         if isSynthetic {
             guard syntheticWindows.contains(where: { $0.id == wid }) else { throw HostError("there is no synthetic window \(wid)") }
+            await releaseIdlePrimaryIfFull()
             let s = newStream(windowID: wid)
             startSynthetic(s)
             return s
@@ -691,6 +701,7 @@ final class Host {
         }
         guard let w = found else { throw HostError("window \(wid) is gone") }
         if tries > 0 { log("window \(wid) was listed again after \(tries * 250) ms") }
+        await releaseIdlePrimaryIfFull()
         let s = newStream(windowID: wid)
         do {
             try await capture(s, window: w)
@@ -761,6 +772,7 @@ final class Host {
             injector.endGestures(s.target)
             log("stream #\(s.id): the viewer closed it (\(s.title) stays shared)")
             windowListChanged()
+            await openHeldWindows()
         } else {
             await close(s, reason: .asked, notify: false)
         }
@@ -1291,6 +1303,8 @@ final class Host {
     /// time on the display lifecycle queue, as when a viewer closes a window). A new Host can start after.
     @MainActor
     func shutdown() async {
+        clipboard?.disconnected()
+        stopFollowing()
         for t in [statsTimer, rateTimer, sessionTimer, panelTimer] { t?.cancel() }
         teardown?.cancel()
         teardown = nil
@@ -1302,24 +1316,6 @@ final class Host {
             }
         } catch { Log.failed(.host, "closing the streams while stopping", error) }
         Log.info(.host, "stopped sharing")
-    }
-
-    /// Stops sharing for good: puts the moved windows back and removes the virtual displays.
-    func stop() {
-        teardown?.cancel()
-        clipboard?.disconnected()
-        for s in streams.values {
-            s.follow?.cancel()
-            restoreMovedWindow(s)
-        }
-        for s in streams.values {
-            for vd in [s.previousDisplay, s.display].compactMap({ $0 }) {
-                vd.destroyBeforeExit()
-                Log.info(.vdisplay, "virtual display \(vd.displayID) removed")
-            }
-            s.display = nil
-            s.previousDisplay = nil
-        }
     }
 
     /// While a viewer is connected, keep this Mac's session from idling into the screen lock, and tell

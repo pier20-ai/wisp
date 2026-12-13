@@ -126,15 +126,20 @@ func runSend(_ arguments: [String]) -> Never {
             guard let w = Host.findWindow(window!, in: windows) else { fail("no window matches \"\(window!)\". Try --list.", code: 1) }
             do { try await host.share(w) } catch { fail("capture failed: \(error.localizedDescription)", code: 1) }
         }
-        do { try host.start() } catch { host.stop(); fail("could not start sharing: \(error.localizedDescription)", code: 1) }
+        do { try host.start() } catch { await host.shutdown(); fail("could not start sharing: \(error.localizedDescription)", code: 1) }
     }
     // A real event loop (not a bare run loop): launched as Wisp.app it must answer LaunchServices,
     // or opening the app again reports it as "not responding". Accessory = no Dock icon.
     // Ctrl-C / kill: put the shared window back and remove the virtual display before exiting.
+    var stopping = false
     let signals = [SIGINT, SIGTERM].map { sig -> DispatchSourceSignal in
         signal(sig, SIG_IGN)
         let s = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-        s.setEventHandler { host.stop(); exit(0) }
+        s.setEventHandler {
+            guard !stopping else { return }
+            stopping = true
+            Task { @MainActor in await host.shutdown(); exit(0) }
+        }
         s.resume()
         return s
     }

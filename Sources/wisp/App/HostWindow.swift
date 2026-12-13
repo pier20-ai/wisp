@@ -116,6 +116,7 @@ final class LogStore {
 /// Owns the Host while sharing is on, and its window. Main queue.
 final class HostController: NSObject, NSWindowDelegate, SCContentSharingPickerObserver {
     private var core: Host?
+    private var shutdownTask: Task<Void, Never>?
     let model = HostModel()
     let access = AccessSettings()
     private var window: NSWindow?
@@ -151,6 +152,7 @@ final class HostController: NSObject, NSWindowDelegate, SCContentSharingPickerOb
 
     /// Starts listening (viewers can connect and open any window from their menu).
     func start(retry: Bool = true) {
+        guard shutdownTask == nil else { return }
         let h = Host(opts: .fromDefaults())
         core = h
         model.maxStreams = h.maxStreams
@@ -230,6 +232,7 @@ final class HostController: NSObject, NSWindowDelegate, SCContentSharingPickerOb
     /// Stop Sharing: the viewer is disconnected, every window goes back where it was, virtual displays
     /// are removed (one at a time, as usual), and the ports are closed.
     func stopSharing() {
+        guard shutdownTask == nil else { return }
         timer?.cancel()
         timer = nil
         let h = core
@@ -237,15 +240,18 @@ final class HostController: NSObject, NSWindowDelegate, SCContentSharingPickerOb
         model.listening = false
         model.viewer = nil
         model.cards = []
-        window?.close()
-        Task { @MainActor [weak self] in
+        shutdownTask = Task { @MainActor [weak self] in
             await h?.shutdown()
             self?.onStopped?()
         }
+        window?.close()
     }
 
-    /// The app is quitting: put windows back and remove displays now (synchronously).
-    func terminate() { core?.stop() }
+    @MainActor
+    func terminate() async {
+        stopSharing()
+        await shutdownTask?.value
+    }
 
     // MARK: Refresh
 

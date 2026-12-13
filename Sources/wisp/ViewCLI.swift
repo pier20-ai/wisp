@@ -257,7 +257,11 @@ func runSnapshot(address: String, path: String, open: [UInt32], close: (UInt32, 
             tap.lock.lock(); let pb = tap.latest; tap.lock.unlock()
             guard let pb else { print("  #\(s.id): no frame decoded"); missing = true; continue }
             let out = i == 0 ? path : (path.hasSuffix(".png") ? String(path.dropLast(4)) : path) + "-\(s.windowID).png"
-            writePNG(pb, to: out)
+            guard writePNG(pb, to: out) else {
+                print("  #\(s.id): could not save PNG to \(out)")
+                missing = true
+                continue
+            }
             print("saved stream #\(s.id) \(CVPixelBufferGetWidth(pb))x\(CVPixelBufferGetHeight(pb)) frame to \(out)")
         }
         exit(missing ? 1 : 0)
