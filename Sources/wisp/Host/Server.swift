@@ -870,6 +870,8 @@ final class Pipeline {
     /// The encoder stopped answering (frames in flight too long) or broke; on q.
     private lazy var encoderStall = StallEpisode("stream #\(stream) encoder", .encode)
     private var lastEncoderReset: Date? // on q
+    private var encoderRetryPending = false
+    private var failFirstCreation = Fault.has("encoder-create-once")
 
     private let lock = NSLock()
     private var on = false
@@ -966,14 +968,34 @@ final class Pipeline {
     }
 
     private func makeEncoder(width w: Int, height h: Int) {
-        encoder = Encoder(width: w, height: h, preferHEVC: opts.hevc, kbps: kbps ?? opts.kbps, fps: opts.fps, label: " #\(stream)")
-        encoder?.onFrame = { [weak self, server, stream] tag, body, key in
+        if failFirstCreation {
+            failFirstCreation = false
+            Log.warning(.encode, "stream #\(stream): FAULT encoder-create-once")
+            encoder = nil
+        } else {
+            encoder = Encoder(width: w, height: h, preferHEVC: opts.hevc, kbps: kbps ?? opts.kbps, fps: opts.fps, label: " #\(stream)")
+        }
+        guard let encoder else {
+            encoderStall.begin("cannot create a hardware encoder for \(w)x\(h); retrying once per second")
+            encoderRetryPending = true
+            q.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self else { return }
+                self.encoderRetryPending = false
+                guard let latest = self.lastBuffer else { return }
+                self.encode(latest, refinement: true)
+                guard self.encoder != nil else { return }
+                self.refineLeft = self.opts.refine
+                self.scheduleRefine()
+            }
+            return
+        }
+        encoder.onFrame = { [weak self, server, stream] tag, body, key in
             server.sendFrame(stream: stream, tag: tag, body: body, isKey: key)
             guard let self else { return }
             count { $0.sent += 1; $0.lastSentAt = nowMicros() }
             q.async { if self.encoderStall.active { self.encoderStall.end("the encoder's output resumed\(key ? " with a keyframe" : "")") } }
         }
-        encoder?.onDroppedKey = { [weak self] in self?.q.async { self?.forceKey = true } }
+        encoder.onDroppedKey = { [weak self] in self?.q.async { self?.forceKey = true } }
         forceKey = true
     }
 
@@ -987,6 +1009,7 @@ final class Pipeline {
         if e.broken || recent {
             e.markWedged()
             makeEncoder(width: w, height: h)
+            guard encoder != nil else { return }
             count { $0.encoderRebuilds += 1 }
             encoderStall.act(e.broken ? "made a new encoder (the old session is broken), keyframe forced"
                                       : "made a new encoder (stuck again \(Int(Date().timeIntervalSince(lastEncoderReset!).rounded())) s after the last recovery), keyframe forced")
@@ -1002,7 +1025,7 @@ final class Pipeline {
     /// False if the frame was skipped because the encoder is still busy with earlier ones.
     @discardableResult
     private func encode(_ pb: CVPixelBuffer, refinement: Bool, capturedAt: UInt64 = 0, appRender: UInt64 = 0) -> Bool {
-        guard !stopped, enabled, server.hasViewer else { return true }
+        guard !stopped, enabled, server.hasViewer, !encoderRetryPending else { return true }
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         if encoder?.width != w || encoder?.height != h { makeEncoder(width: w, height: h) }
         if let e = encoder, e.broken { recoverEncoder(e, why: "the encoder's session is broken (invalidated, or 10 frames in a row failed)", w: w, h: h) }
@@ -1020,13 +1043,14 @@ final class Pipeline {
                 return false
             }
         }
+        guard let encoder else { return true }
         let now = nowMicros()
         var tag = FrameTag(stream: stream, encodedAt: now, inputsApplied: server.inputsApplied(stream), refinement: refinement)
         if capturedAt > 0, now > capturedAt { tag.captureLag = UInt32(clamping: now - capturedAt) }
         tag.appRender = UInt32(clamping: appRender)
         let key = forceKey
         count { $0.submitted += 1; $0.lastSubmitAt = now; if refinement { $0.refinements += 1 }; if key { $0.forcedKeys += 1 } }
-        encoder?.encode(pb, forceKey: key, tag: tag)
+        encoder.encode(pb, forceKey: key, tag: tag)
         forceKey = false
         return true
     }
@@ -1036,7 +1060,7 @@ final class Pipeline {
     /// sharpens the text, then we go fully silent.
     private func scheduleRefine() {
         refineItem?.cancel()
-        guard refineLeft > 0 else { return }
+        guard refineLeft > 0, !encoderRetryPending else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self, let pb = self.lastBuffer else { return }
             if self.encode(pb, refinement: true) { self.refineLeft -= 1 } // skipped (encoder busy): try again

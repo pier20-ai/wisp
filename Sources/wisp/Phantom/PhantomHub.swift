@@ -205,16 +205,20 @@ final class PhantomHub {
         }
     }
 
+    private func closeWaitingStreams(_ phantom: Phantom) {
+        let waiting = phantom.waiting
+        phantom.waiting = []
+        waiting.forEach { client.closeStream($0.id); $0.detach() }
+        onChange?()
+    }
+
     private func open(_ p: Phantom, _ result: Result<URL, Error>, since: Date) {
         guard !stopped else { return }
         switch result {
         case .failure(let e):
             p.launching = false
             log("couldn't make the phantom app for \(p.appName): \(e.localizedDescription)")
-            let streams = p.waiting
-            p.waiting = []
-            streams.forEach { client.closeStream($0.id); $0.detach() }
-            onChange?()
+            closeWaitingStreams(p)
         case .success(let url):
             let cfg = NSWorkspace.OpenConfiguration()
             cfg.activates = true
@@ -222,15 +226,17 @@ final class PhantomHub {
             cfg.createsNewApplicationInstance = false
             // Test hooks reach the phantom too (WISP_TEST_*, WISP_PHANTOM_*).
             cfg.environment = ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("WISP_") }
-            NSWorkspace.shared.openApplication(at: url, configuration: cfg) { app, err in
+            NSWorkspace.shared.openApplication(at: url, configuration: cfg) { [weak self] app, err in
                 DispatchQueue.main.async {
+                    guard let self, !self.stopped else { return }
                     p.launching = false
-                    if let err {
-                        log("couldn't start the phantom app for \(p.appName): \(err.localizedDescription)")
+                    guard let app, err == nil else {
+                        Log.error(.phantom, "couldn't start the phantom app for \(p.appName): \(err?.localizedDescription ?? "no running app")")
+                        self.closeWaitingStreams(p)
                         return
                     }
                     p.app = app
-                    log(String(format: "started phantom app %@ (pid %d) in %.0f ms", p.appName, app?.processIdentifier ?? 0,
+                    log(String(format: "started phantom app %@ (pid %d) in %.0f ms", p.appName, app.processIdentifier,
                                Date().timeIntervalSince(since) * 1000))
                 }
             }

@@ -269,9 +269,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuActions {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let host else { return .terminateNow }
+        Task { @MainActor in
+            await Host.shutdownForExit { await host.terminate() }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
     func applicationWillTerminate(_ n: Notification) {
         Log.info(.app, "quitting" + (session.map { ", disconnecting from \($0.hostName)" } ?? "") + (host == nil ? "" : ", stopping sharing"))
-        host?.terminate()
         session?.stop()
         Log.flush()
     }

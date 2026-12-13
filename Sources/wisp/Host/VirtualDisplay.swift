@@ -223,17 +223,6 @@ final class VirtualDisplay: @unchecked Sendable { // mutable state only on lifec
         }
     }
 
-    /// When quitting: removes the display and waits at most `timeout` for that. (The main thread waits
-    /// on a semaphore, not in a WindowServer call, so it can't deadlock WindowServer, only time out.)
-    func destroyBeforeExit(timeout: TimeInterval = 1) {
-        let done = DispatchSemaphore(value: 0)
-        Self.lifecycleQueue.async {
-            self.removeOnLifecycleQueue()
-            done.signal()
-        }
-        _ = done.wait(timeout: .now() + timeout)
-    }
-
     private func removeOnLifecycleQueue() {
         dispatchPrecondition(condition: .onQueue(Self.lifecycleQueue))
         guard display != nil else { return }

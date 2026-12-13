@@ -114,7 +114,12 @@ final class SyntheticSource {
     func start(fps: Int, queue: DispatchQueue) {
         self.queue = queue
         let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now(), repeating: 1.0 / Double(fps))
+        if Fault.has("synthetic-idle") {
+            Log.warning(.capture, "FAULT synthetic-idle: drawing one frame")
+            t.schedule(deadline: .now())
+        } else {
+            t.schedule(deadline: .now(), repeating: 1.0 / Double(fps))
+        }
         t.setEventHandler { [weak self] in self?.tick() }
         t.resume()
         timer = t

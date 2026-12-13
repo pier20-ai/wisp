@@ -1143,13 +1143,13 @@ final class Decoder {
     }
 }
 
-func writePNG(_ pb: CVPixelBuffer, to path: String) {
+func writePNG(_ pb: CVPixelBuffer, to path: String) -> Bool {
     let ci = CIImage(cvPixelBuffer: pb)
     guard let cg = CIContext().createCGImage(ci, from: ci.extent),
           let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, UTType.png.identifier as CFString, 1, nil)
-    else { return }
+    else { return false }
     CGImageDestinationAddImage(dest, cg, nil)
-    CGImageDestinationFinalize(dest)
+    return CGImageDestinationFinalize(dest)
 }
 
 extension Client: StreamLink {}
