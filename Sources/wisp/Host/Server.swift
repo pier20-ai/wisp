@@ -981,7 +981,11 @@ final class Pipeline {
             q.asyncAfter(deadline: .now() + 1) { [weak self] in
                 guard let self else { return }
                 self.encoderRetryPending = false
-                if let latest = self.lastBuffer { self.encode(latest, refinement: true) }
+                guard let latest = self.lastBuffer else { return }
+                self.encode(latest, refinement: true)
+                guard self.encoder != nil else { return }
+                self.refineLeft = self.opts.refine
+                self.scheduleRefine()
             }
             return
         }
@@ -1056,7 +1060,7 @@ final class Pipeline {
     /// sharpens the text, then we go fully silent.
     private func scheduleRefine() {
         refineItem?.cancel()
-        guard refineLeft > 0 else { return }
+        guard refineLeft > 0, !encoderRetryPending else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self, let pb = self.lastBuffer else { return }
             if self.encode(pb, refinement: true) { self.refineLeft -= 1 } // skipped (encoder busy): try again

@@ -909,6 +909,12 @@ harmless, and the soak over the real link.
 - If macOS cannot launch a phantom, the viewer closes its waiting streams as it does for a bundle build failure. A snapshot now reports failure if Image I/O cannot create or finalize the PNG.
 - If neither hardware codec starts, each pipeline retries once per second with the latest frame, even for a static window. It counts submissions only when it has an encoder. In a three-second, three-stream loopback test, encoder creation errors fell from 539 to 9. Both codecs still returned `-12902` on the test Mac. Successful recovery, phantom launch failure and shutdown during real display changes still need runtime checks.
 
+### Follow-up: exit deadline and idle recovery
+
+Quit and CLI exit now wait for serialized cleanup with a 15 s deadline. The deadline runs independently of the display lifecycle queue. Normal cleanup cancels the timer. If cleanup stalls, the process logs the timeout and continues termination. Stop Sharing still waits for cleanup before another host can start. In an isolated check, normal cleanup returned immediately and a simulated 20 s delay released the caller after 15.8 s.
+
+An encoder retry pauses refinement. After the latest buffer gets a working encoder, the pipeline restarts the configured refinement passes. An isolated scheduling check with two failed attempts and no further captures submitted the latest buffer four times instead of once (recovery plus three passes). This did not exercise VideoToolbox or a real display change.
+
 ## 17. Open questions
 
 - The M4's real session and throughput limits (§2.6). They set the stream cap and the unfocused-stream policy.

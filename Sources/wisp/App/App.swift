@@ -272,7 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuActions {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let host else { return .terminateNow }
         Task { @MainActor in
-            await host.terminate()
+            await Host.shutdownForExit { await host.terminate() }
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

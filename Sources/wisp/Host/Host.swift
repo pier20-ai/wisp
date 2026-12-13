@@ -1298,6 +1298,19 @@ final class Host {
         await recaptureAll(reason: "be captured again after removing its virtual display")
     }
 
+    @MainActor
+    static func shutdownForExit(_ cleanup: @escaping @MainActor () async -> Void) async {
+        let deadline = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            Log.error(.host, "shutdown timed out after 15 s; exiting before cleanup finished")
+        }
+        Task { @MainActor in
+            await cleanup()
+            deadline.cancel()
+        }
+        await deadline.value
+    }
+
     /// Stops sharing without quitting (the host window closed): stops listening, drops the viewer, ends
     /// every stream (each window goes back where it was and its virtual display is removed, one at a
     /// time on the display lifecycle queue, as when a viewer closes a window). A new Host can start after.
@@ -1309,6 +1322,10 @@ final class Host {
         teardown?.cancel()
         teardown = nil
         server.stop()
+        if isSynthetic, Fault.has("shutdown-delay") {
+            Log.warning(.host, "FAULT shutdown-delay: delaying cleanup for 20 s")
+            try? await Task.sleep(for: .seconds(20))
+        }
         do {
             try await serialized { h in
                 for s in h.streams.values.sorted(by: { $0.id < $1.id }) { await h.close(s, reason: .asked, notify: false) }

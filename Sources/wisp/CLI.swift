@@ -126,7 +126,10 @@ func runSend(_ arguments: [String]) -> Never {
             guard let w = Host.findWindow(window!, in: windows) else { fail("no window matches \"\(window!)\". Try --list.", code: 1) }
             do { try await host.share(w) } catch { fail("capture failed: \(error.localizedDescription)", code: 1) }
         }
-        do { try host.start() } catch { await host.shutdown(); fail("could not start sharing: \(error.localizedDescription)", code: 1) }
+        do { try host.start() } catch {
+            await Host.shutdownForExit { await host.shutdown() }
+            fail("could not start sharing: \(error.localizedDescription)", code: 1)
+        }
     }
     // A real event loop (not a bare run loop): launched as Wisp.app it must answer LaunchServices,
     // or opening the app again reports it as "not responding". Accessory = no Dock icon.
@@ -138,7 +141,10 @@ func runSend(_ arguments: [String]) -> Never {
         s.setEventHandler {
             guard !stopping else { return }
             stopping = true
-            Task { @MainActor in await host.shutdown(); exit(0) }
+            Task { @MainActor in
+                await Host.shutdownForExit { await host.shutdown() }
+                exit(0)
+            }
         }
         s.resume()
         return s

@@ -325,6 +325,11 @@ WISP_FAULT=encoder-stall wisp send --synthetic 1600x1000     # two encoder callb
 WISP_FAULT=encoder-hang …       # every encoder silent for 5 s: resets, then new encoders, and `STALL stream #1 host: … nothing was sent`
 WISP_FAULT=encoder-invalid …    # kVTInvalidSessionErr for 1 s: `recovering: made a new encoder (the old session is broken)`
 WISP_FAULT=encoder-create-once … # fail the first encoder creation per stream; retry the latest frame after 1 s
+WISP_FAULT=synthetic-idle,encoder-create-once wisp send --synthetic 800x500 --refine 3
+# In another terminal: wisp view 127.0.0.1 --snapshot out.png
+# Expect one recovered frame and three refinement frames from a single capture. Stop the host before the next check.
+WISP_FAULT=shutdown-delay wisp send --synthetic 800x500
+# Press Ctrl-C after startup. Expect a timeout at about 15 s, before the synthetic 20 s cleanup delay ends.
 WISP_SECONDS=14 WISP_FAULT=udp-drop-all-for=5 wisp view 127.0.0.1 --snapshot out.png
 #   WARN  net     STALL video path from 127.0.0.1: no UDP from the host for 3.0 s (no video, no hello echo) while TCP answers …
 #   INFO  net     STALL video path from 127.0.0.1: over after 5.0 s: UDP from the host arrives again (flow #1) (steps taken: sent the UDP hello again at once)
